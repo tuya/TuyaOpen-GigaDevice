@@ -88,8 +88,17 @@ extern "C" {
 /* PB15/PA8 belong to USART0 above - they are the pads this chip's eval board, and the boards
  * derived from it, bring out as the main serial port. UART1 can reach them too, on different
  * AF indexes, but two ports cannot own one pad: whichever is initialised last wins, silently.
- * PA4/PA5 is the only other UART1 pair that collides with nothing else (PA2/PA3 are USART0's
- * cts/rts, PB0/PB1 are UART2's). */
+ * The AT gateway uses only UART1 for the Type-C log port and UART2 for AT, so it can select
+ * PB15/PA8 explicitly. Other users of UART1 keep the collision-free PA4/PA5 pair. */
+#if defined(VW553_AT_GATEWAY)
+#define UART1_TX_GPIO                   GPIOB
+#define UART1_TX_PIN                    GPIO_PIN_15
+#define UART1_TX_AF_NUM                 GPIO_AF_7
+
+#define UART1_RX_GPIO                   GPIOA
+#define UART1_RX_PIN                    GPIO_PIN_8
+#define UART1_RX_AF_NUM                 GPIO_AF_3
+#else
 #define UART1_TX_GPIO                   GPIOA
 #define UART1_TX_PIN                    GPIO_PIN_4
 #define UART1_TX_AF_NUM                 GPIO_AF_0
@@ -97,6 +106,7 @@ extern "C" {
 #define UART1_RX_GPIO                   GPIOA
 #define UART1_RX_PIN                    GPIO_PIN_5
 #define UART1_RX_AF_NUM                 GPIO_AF_0
+#endif
 
 #define UART1_CTS_GPIO                  GPIOA
 #define UART1_CTS_PIN                   GPIO_PIN_0
@@ -179,7 +189,9 @@ extern "C" {
 #define BAUDRATE_921600         921600
 #define BAUDRATE_2000000        2000000
 
+#ifndef DEFAULT_LOG_BAUDRATE
 #define DEFAULT_LOG_BAUDRATE    BAUDRATE_921600
+#endif
 
 #define UART_BUFFER_SIZE        128
 #define MAX_ARGC                16

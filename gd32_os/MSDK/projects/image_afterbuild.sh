@@ -6,6 +6,8 @@ OPENOCD_PATH=$4
 ROOT=$5
 AESK=$6
 TARGET=$7
+APP_CONFIG=${8:-${ROOT}/MSDK/app/app_cfg.h}
+APP_DIR=$(dirname "${APP_CONFIG}")
 
 if [ -n "${OPENOCD_PATH}" ] && [ -x "${OPENOCD_PATH}/bin/${TOOLKIT}objcopy" ]; then
     TOOLKIT="${OPENOCD_PATH}/bin/${TOOLKIT}"
@@ -81,7 +83,7 @@ image0_offset=$(awk '$2=="RE_IMG_0_OFFSET" {print $3}' ${CONFIG_FILE} )
 image1_offset=$(awk '$2=="RE_IMG_1_OFFSET" {print $3}' ${CONFIG_FILE} )
 echo mbl_offset=${mbl_offset} image0_offset=${image0_offset} image1_offset=${image1_offset}
 
-rftest_on=$(cat ${ROOT}/MSDK/app/rftest_cfg.h | grep -c -E "^\#define CONFIG_RF_TEST_SUPPORT" )
+rftest_on=$(cat "${APP_DIR}/rftest_cfg.h" | grep -c -E "^\#define CONFIG_RF_TEST_SUPPORT" )
 # echo rftest_on=${rftest_on}
 
 cur_dir=$PWD

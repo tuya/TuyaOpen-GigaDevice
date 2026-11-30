@@ -136,18 +136,18 @@ if(${CMAKE_HOST_WIN32})
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJDUMP} --source --all-headers --demangle --line-numbers --wide ${TARGET_EXE}.elf > ${TARGET_EXE}.lst
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJCOPY} -O ihex  ${TARGET_EXE}.elf  ${TARGET_EXE}.hex
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJCOPY} -O binary  ${TARGET_EXE}.elf  ${TARGET_EXE}.bin
-        COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${TARGET_PROJECT_DIR}/image_afterbuild.bat  ${CROSS_COMPILE}- ECDSA256 CERT ${TOOLCHAIN_DIR} ${PROJECT_SOURCE_DIR} \"\" ${CONFIG_PROJECT_NAME}
+        COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${TARGET_PROJECT_DIR}/image_afterbuild.bat  ${CROSS_COMPILE}- ECDSA256 CERT ${TOOLCHAIN_DIR} ${PROJECT_SOURCE_DIR} \"\" ${TARGET_EXE}
         COMMENT "Building ${TARGET_EXE}"
     )
 elseif(${CMAKE_HOST_UNIX})
     add_custom_command(OUTPUT _build_date.h
-        COMMAND ${TARGET_PROJECT_DIR}/image_prebuild.sh ${CROSS_COMPILE}- ${CMAKE_CURRENT_SOURCE_DIR} ${TOOLCHAIN_DIR}
+        COMMAND ${TARGET_PROJECT_DIR}/image_prebuild.sh ${CROSS_COMPILE}- ${CMAKE_CURRENT_SOURCE_DIR} ${TOOLCHAIN_DIR} "${VW553_APP_CONFIG_PATH}"
     )
     add_custom_command(TARGET ${TARGET_EXE} POST_BUILD
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJDUMP} --source --all-headers --demangle --line-numbers --wide ${TARGET_EXE}.elf > ${TARGET_EXE}.lst
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJCOPY} -O ihex  ${TARGET_EXE}.elf  ${TARGET_EXE}.hex
         COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${CMAKE_OBJCOPY} -O binary  ${TARGET_EXE}.elf  ${TARGET_EXE}.bin
-        COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${TARGET_PROJECT_DIR}/image_afterbuild.sh  ${CROSS_COMPILE}- ECDSA256 CERT ${TOOLCHAIN_DIR} ${PROJECT_SOURCE_DIR} \"\" ${CONFIG_PROJECT_NAME}
+        COMMAND  cd ${TARGET_PROJECT_DIR}/cmake/output/bin && ${TARGET_PROJECT_DIR}/image_afterbuild.sh  ${CROSS_COMPILE}- ECDSA256 CERT ${TOOLCHAIN_DIR} ${PROJECT_SOURCE_DIR} \"\" ${TARGET_EXE} \"${VW553_APP_CONFIG_PATH}\"
         COMMENT "Building ${TARGET_EXE}"
     )
 else()

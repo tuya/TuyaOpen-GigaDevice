@@ -1,0 +1,9 @@
+patching file MSDK/ble/profile/datatrans/ble_datatrans_common.h
+Hunk #1 FAILED at 38 (different line endings).
+1 out of 1 hunk FAILED -- saving rejects to file MSDK/ble/profile/datatrans/ble_datatrans_common.h.rej
+patching file MSDK/ble/app/atcmd_ble.c
+Hunk #1 FAILED at 239 (different line endings).
+Hunk #2 FAILED at 262 (different line endings).
+Hunk #3 FAILED at 537 (different line endings).
+Hunk #4 FAILED at 544 (different line endings).
+4 out of 4 hunks FAILED -- saving rejects to file MSDK/ble/app/atcmd_ble.c.rej

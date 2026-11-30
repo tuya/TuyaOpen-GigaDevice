@@ -8,7 +8,8 @@ if [ -n "${TOOLCHAIN_DIR}" ] && [ -x "${TOOLCHAIN_DIR}/bin/${TOOLKIT}gcc" ]; the
     TOOLKIT="${TOOLCHAIN_DIR}/bin/${TOOLKIT}"
 fi
 
-APP_CONFIG=${MSDK_DIR}/app/app_cfg.h
+APP_CONFIG=${4:-${MSDK_DIR}/app/app_cfg.h}
+APP_DIR=$(dirname "${APP_CONFIG}")
 
 # Copy ble lib and ble_config.h based on CONFIG_BLE_LIB setting
 cfg_ble_lib_max=0
@@ -40,10 +41,10 @@ if [ "${TOOLKIT}" != "IAR" ]; then
         -I "${MSDK_DIR}/../MBL/mainboot" \
         -I "${MSDK_DIR}/macsw/export" \
         -I "${MSDK_DIR}/util/include" \
-        -I "${MSDK_DIR}/app"
+        -I "${APP_DIR}"
 fi
 
-echo "/* Do not change the content here, it's auto generated */" > ${MSDK_DIR}/app/_build_date.h
+echo "/* Do not change the content here, it's auto generated */" > "${APP_DIR}/_build_date.h"
 
 DATE=$(date +"%Y/%m/%d-%T")
-echo \#define SDK_BUILD_DATE  \"$DATE\" >> ${MSDK_DIR}/app/_build_date.h
+echo \#define SDK_BUILD_DATE  \"$DATE\" >> "${APP_DIR}/_build_date.h"

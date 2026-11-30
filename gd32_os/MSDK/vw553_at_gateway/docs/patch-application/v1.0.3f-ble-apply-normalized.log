@@ -1,0 +1,10 @@
+patching file MSDK/ble/profile/datatrans/ble_datatrans_common.h
+Hunk #1 FAILED at 38.
+1 out of 1 hunk FAILED -- saving rejects to file MSDK/ble/profile/datatrans/ble_datatrans_common.h.rej
+patching file MSDK/ble/app/atcmd_ble.c
+Reversed (or previously applied) patch detected!  Assuming -R.
+Hunk #1 succeeded at 274 (offset 35 lines).
+Hunk #2 FAILED at 262.
+Hunk #3 FAILED at 537.
+Hunk #4 FAILED at 547.
+3 out of 4 hunks FAILED -- saving rejects to file MSDK/ble/app/atcmd_ble.c.rej

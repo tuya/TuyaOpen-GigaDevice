@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "name": "vw553_at_gateway",
+  "version": "0.5.4",
+  "chip": "GD32VW553HMQ6",
+  "board": "LCKFB_GD32VW553",
+  "role": "gd32h779-at-gateway",
+  "base_sdk": "GD32VW55x_RELEASE_V1.0.3g",
+  "patch_baseline": "GD32VW55x_RELEASE_V1.0.3f",
+  "patch_application": "patch-application/RESOLUTION.md",
+  "patches": [
+    {
+      "name": "vw553-ginopi-at-fixes.patch",
+      "source": "platform/GD32H77X/patches/vw553-ginopi-at-fixes.patch",
+      "status": "applied-to-owned-sources",
+      "note": "Applied in a clean /tmp copy of V1.0.3f; V1.0.3g compatibility changes are merged into MSDK/vw553_at_gateway."
+    },
+    {
+      "name": "vw553-tuya-ble-v1.patch",
+      "source": "platform/GD32H77X/patches/vw553-tuya-ble-v1.patch",
+      "status": "equivalent-owned-sources",
+      "note": "The base patch already contains the UUID and BLE URC overlap. Equivalent tx_len and URC changes are merged into MSDK/vw553_at_gateway/ble; conflict logs are retained."
+    }
+  ],
+  "at_uart": {
+    "port": "UART2",
+    "tx": "PA6",
+    "rx": "PA7",
+    "baudrate": 115200
+  },
+  "log_uart": {
+    "port": "UART1",
+    "tx": "PB15",
+    "rx": "PA8",
+    "baudrate": 115200
+  },
+  "capabilities": [
+    "AT+TY553XCAP",
+    "AT+TY553XPS",
+    "AT+TY553XSERVER",
+    "TY553XBLE:CONN",
+    "TY553XBLE:DISC",
+    "Tuya BLE UUID 0x1910",
+    "Tuya BLE UUID 0x2B11",
+    "Tuya BLE UUID 0x2B10"
+  ],
+  "at_tx_atomicity": {
+    "helper": "at_hw_send_frame",
+    "ipd_frame": "cip_send_ipd_atomic",
+    "tx_lock_scope": "uart-bytes-only",
+    "waits_for_at_response_while_locked": false,
+    "regression_test": "gd32_os/MSDK/vw553_at_gateway/tests/test_at_tx_atomic.py"
+  },
+  "image": {
+    "output": "gd32_os/scripts/images/image-all.bin",
+    "elf": "gd32_os/MSDK/projects/cmake/output/bin/MSDK.elf",
+    "bin": "gd32_os/MSDK/projects/cmake/output/bin/MSDK.bin",
+    "size": 1053332,
+    "sha256": "d0de3f4e23e49849abc0ed821eefb4bb68a68b502f2abcacc3f14d26d0f1757f",
+    "elf_sha256": "6b0fdb4674b916a61fb4cfde89fb8953350b1bd660f1bf615043b9164d541de7",
+    "bin_sha256": "4e8d5d7f34186162c6d46924c692fb6e17e09e4cac45d576f3d2844dfeffb2b3"
+  },
+  "ble_profile": {
+    "h779_server_service_uuid": "0xFD50",
+    "h779_server_characteristics": "D0 07 9B 5F 80 00 01 80 01 10 00 00 01/02/03",
+    "tuya_common_uuids": [
+      "0x1910",
+      "0x2B11",
+      "0x2B10"
+    ],
+    "note": "H779 tkl_bluetooth.c currently hardcodes the FD50 custom server profile. The Tuya common UUIDs are retained for the BLE common/client path; change the H779 server profile and tkl together if the server UUID must move to 0x1910."
+  },
+  "build_command": "./cmake_build.sh vw553_at_gateway clean && ./cmake_build.sh vw553_at_gateway",
+  "application": {
+    "root": "MSDK/vw553_at_gateway",
+    "app_name": "vw553_at_gateway",
+    "default_app": false,
+    "sources": [
+      "MSDK/vw553_at_gateway/main.c",
+      "MSDK/vw553_at_gateway/gateway_entry.c",
+      "MSDK/vw553_at_gateway/cmd_shell.c",
+      "MSDK/vw553_at_gateway/ping.c",
+      "MSDK/vw553_at_gateway/atcmd/atcmd.c",
+      "MSDK/vw553_at_gateway/ble/atcmd_ble.c",
+      "MSDK/vw553_at_gateway/ble/app_adv_mgr.c",
+      "MSDK/vw553_at_gateway/ble/ble_datatrans_srv.c"
+    ]
+  },
+  "canonical": {
+    "application": "platform/GD32/gd32_os/MSDK/vw553_at_gateway",
+    "app_selection": "APP=vw553_at_gateway",
+    "build_workdir": "platform/GD32/gd32_os",
+    "build_commands": [
+      "./cmake_build.sh vw553_at_gateway clean",
+      "./cmake_build.sh vw553_at_gateway"
+    ],
+    "image": "platform/GD32/gd32_os/scripts/images/image-all.bin"
+  },
+  "documentation": {
+    "gateway_readme": "platform/GD32/gd32_os/MSDK/vw553_at_gateway/docs/README.md",
+    "platform_readme": "platform/GD32/README.md",
+    "h77_platform_readme": "platform/GD32H77X/README.md",
+    "isp_flashing": "platform/GD32H77X/docs/vw553-isp-flashing.md",
+    "historical_patch_docs": [
+      "platform/GD32H77X/docs/vw553-ty553x-extension.md",
+      "platform/GD32H77X/docs/vw553-speed-ps.md",
+      "platform/GD32H77X/docs/vw553-uart-ipd-frame.md"
+    ]
+  },
+  "tx_pacing_optimization": {
+    "date": "2026-11-29",
+    "status": "hardware_validated",
+    "changes": [
+      "removed the 5 ms inter-CIPSEND sleep",
+      "reduced CS_ONLY host inter-frame delay from 2 ms to 1 tick",
+      "polled VW553 CS/DMA readiness at 50 us instead of 1 ms",
+      "switched VW553 SPI RX/TX to two-frame circular DMA",
+      "raised CIP_MAX_SEND to 4096 so a 2560-byte audio frame uses one CIPSEND"
+    ],
+    "regression": [
+      "gd32h77x_spi_at_integration",
+      "at_socket_semantics",
+      "at_payload_encoding",
+      "vw553_tx_queue_pressure"
+    ],
+    "final_hardware_validation": {
+      "date": "2026-11-29",
+      "audio_cadence_ms": 80,
+      "upload_chunk_bytes": 2560,
+      "upload_only_rate_bps": 31973,
+      "upload_only_call_max_ms": 48,
+      "upload_only_over50": 0,
+      "full_duplex_upload_rate_bps": 31852,
+      "full_duplex_download_rate_bps": 7982,
+      "full_duplex_call_max_ms": 64,
+      "full_duplex_over50": 19,
+      "full_duplex_over100": 0,
+      "full_duplex_rx_max_gap_ms": 174,
+      "unthrottled_upload_rate_bps": 67710,
+      "payload_mismatches": 0
+    }
+  },
+  "desk_buddy_board_control": {
+    "date": "2026-11-29",
+    "serial_identity": "Never hardcode ttyACM* or ifXX; rediscover interface roles for every device/enumeration.",
+    "roles": {
+      "ci3422_audio_log": 1,
+      "h779_console_log": 1,
+      "vw553_boot_control": 1,
+      "vw553_uart0_data_rom_isp": 1
+    },
+    "boot_control": "RTS/DTR on the control-only interface; exact channel and polarity must be validated before erase.",
+    "reset": "No RESET is exposed on the BOOT control interface. Normal automation must use H779 SPI AT+RST or VW553 application reboot; PH10 is emergency-only.",
+    "rom_isp": {
+      "baud": 115200,
+      "format": "8E1",
+      "sync_byte": "0x7F",
+      "ack_bytes": [
+        "0x79",
+        "0x1F"
+      ]
+    },
+    "flow": [
+      "discover the VW553 boot-control and UART0 data interfaces",
+      "drive BOOT0 high with the control interface RTS/DTR",
+      "software-reset through H779 SPI AT+RST or VW553 reboot",
+      "wait for 0x7F -> 0x79/0x1F on the data interface",
+      "flash and verify",
+      "release BOOT0 and software-reset the application"
+    ],
+    "latest_recovery": {
+      "date": "2026-11-29 16:43",
+      "chip_id": "374B4D50",
+      "bytes": 1053332,
+      "baud": 1000000,
+      "download_seconds": 16.0,
+      "sha256_verified": true,
+      "application_started": true,
+      "method": "external BOOT0 high + manual RESET, then ROM ISP"
+    },
+    "startup_race": {
+      "issue": "VW553_AT_READY is printed before WiFi calibration/PHY/BLE initialization has fully completed; H779 can lose the first HELLO/AT probe and exit.",
+      "mitigation": "Wait 3 seconds before the first tal_wifi_init and retry up to 3 times with 1.5 second spacing in the bench application.",
+      "date": "2026-11-29"
+    }
+  }
+}

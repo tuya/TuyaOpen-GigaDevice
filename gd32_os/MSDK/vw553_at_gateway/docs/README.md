@@ -1,0 +1,126 @@
+# VW553 AT Gateway
+
+> **这是当前唯一的 canonical VW553 AT gateway 构建入口。**
+> 旧 `MSDK/projects/vw553_at_gateway`、`MSDK/app/vw553_at_gateway`、
+> overlay/staging、`/tmp` SDK 和手工 `patch -p*` 均不参与当前构建。
+> 历史补丁只保留在 `docs/patch-application/` 供追溯。
+
+该应用编译 GD32VW553 **AT 协处理器固件**，供 GD32H779 作为网关主控使用。
+应用位于 `MSDK/vw553_at_gateway`，厂商默认应用 `MSDK/app` 保持原样。
+
+## 源码位置
+
+```text
+MSDK/vw553_at_gateway/
+  CMakeLists.txt
+  app_cfg.h
+  main.c
+  gateway_entry.c
+  cmd_shell.c/.h
+  ping.c/.h
+  rftest_cfg.h
+  atcmd/
+    atcmd.c/.h
+    atcmd_tcpip.c/.h
+    atcmd_wifi.c/.h
+    atcmd_mqtt.c/.h
+  ble/
+    atcmd_ble.c
+    app_adv_mgr.c/.h
+    ble_datatrans_common.h
+    ble_datatrans_common_force.h
+    ble_compile_force.h
+    ble_datatrans_srv.c
+  docs/
+```
+
+`atcmd_ble.c` 由本工程的 `atcmd/atcmd.c` 引入。`ble_app_profile` 使用本工程
+的 `app_adv_mgr.c` 和 `ble_datatrans_srv.c` 替换同名厂商实现，
+`atcmd_ble.c` 不单独编译。`ble_compile_force.h` 只用于让厂商 BLE 编译单元
+使用本工程的 Tuya UUID 和 UART 配置，不是 overlay/staging 构建层。
+
+## 构建
+
+在 `platform/GD32/gd32_os` 目录执行：
+
+```bash
+./cmake_build.sh vw553_at_gateway clean
+./cmake_build.sh vw553_at_gateway
+```
+
+默认 `VW553_GATEWAY_TRANSPORT=UART`，保持已验收的 UART2 AT 链路。要构建
+SPI 候选固件，使用：
+
+```bash
+VW553_GATEWAY_TRANSPORT=SPI ./cmake_build.sh vw553_at_gateway clean
+VW553_GATEWAY_TRANSPORT=SPI ./cmake_build.sh vw553_at_gateway
+```
+
+SPI 版本只替换 AT 硬件 transport，保留现有 AT、TCP/IP、BLE 和二进制字节
+语义；不会定义厂商 `CONFIG_ATCMD_SPI`。固定帧格式、HELLO重同步、背压和接线
+见 [SPI transport protocol](spi-protocol.md)。H779 与 VW553 的 SPI 联调及
+PA0/PA1 板载负载处理仍须在硬件上验证。
+
+CMake 使用：
+
+```text
+APP=vw553_at_gateway
+```
+
+主要产物：
+
+```text
+MSDK/projects/cmake/output/bin/MSDK.elf
+MSDK/projects/cmake/output/bin/MSDK.bin
+scripts/images/image-all.bin
+```
+
+当前构建记录在 `docs/manifest.json`。镜像包含构建时间，因此每次重新构建后
+必须更新大小和 SHA256。
+
+## 配置
+
+| 功能 | 配置 |
+|---|---|
+| 角色 | H779 AT gateway |
+| BLE | 启用，保留 H779 配网数据通道 |
+| AT UART | UART2，TX PA6，RX PA7，115200 |
+| LOG UART | UART1，TX PB15，RX PA8，115200 |
+| 默认传输 | UART；可用 `VW553_GATEWAY_TRANSPORT=SPI` 构建 SPI 候选 |
+| 芯片 | GD32VW553HMQ6 |
+
+## H779 接线
+
+```text
+VW553 UART2_TX PA6  -> H779 UART_RX
+VW553 UART2_RX PA7  <- H779 UART_TX
+VW553 GND           -- H779 GND
+```
+
+AT 链路必须只承载 AT 协议数据，不得把 VW553 调试文本输出到 UART2。
+VW553 日志通过 UART1 PB15/PA8 输出。
+
+所有 AT 输出必须经过 `at_hw_send()` 或 `at_hw_send_frame()`。TCP/UDP `+IPD`
+由 `cip_send_ipd_atomic()` 用一个 fragment 序列、一次 TX 锁发送，不能把
+header、二进制 payload、`\r\nOK\r\n` 拆成多个独立发送事务。TX 锁只覆盖 UART
+字节发送，不等待 `SEND OK`、`OK` 或其他 AT 响应。
+
+发送原子性源码回归测试：
+
+```bash
+cd platform/GD32
+python3 gd32_os/MSDK/vw553_at_gateway/tests/test_at_tx_atomic.py
+```
+
+烧录 VW553 时使用板载 Type-C/USART0 进入 ROM ISP；烧录期间不要连接
+H779 的 UART/RST/BOOT0 杜邦线。
+
+## 补丁记录
+
+V1.0.3f/V1.0.3g 的补丁应用和冲突处理记录保存在：
+
+```text
+MSDK/vw553_at_gateway/docs/patch-application/
+```
+
+这些记录仅用于追溯，不参与构建。

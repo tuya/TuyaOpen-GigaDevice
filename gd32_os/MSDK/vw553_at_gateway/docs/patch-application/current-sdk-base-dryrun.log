@@ -1,0 +1,32 @@
+### base patch dry-run against GD32/gd32_os V1.0.3g
+checking file MSDK/app/atcmd.c
+Hunk #1 FAILED at 1.
+1 out of 1 hunk FAILED
+checking file MSDK/app/atcmd_tcpip.c
+Hunk #1 FAILED at 1.
+1 out of 1 hunk FAILED
+checking file MSDK/app/atcmd_tcpip.h
+Hunk #3 FAILED at 89.
+Hunk #4 succeeded at 145 (offset 4 lines).
+1 out of 4 hunks FAILED
+checking file MSDK/app/atcmd_wifi.c
+Hunk #1 succeeded at 273 (offset -11 lines).
+Hunk #2 succeeded at 409 (offset -11 lines).
+Hunk #3 FAILED at 617.
+1 out of 3 hunks FAILED
+checking file MSDK/app/atcmd_mqtt.c
+Hunk #1 FAILED at 1.
+1 out of 1 hunk FAILED
+checking file MSDK/ble/app/atcmd_ble.c
+Hunk #1 succeeded at 251 (offset 67 lines).
+Hunk #2 succeeded at 271 with fuzz 1 (offset 69 lines).
+Hunk #3 FAILED at 294.
+Hunk #4 succeeded at 458 (offset 69 lines).
+Hunk #5 succeeded at 506 (offset 69 lines).
+Hunk #6 succeeded at 554 (offset 69 lines).
+Hunk #7 FAILED at 802.
+Hunk #8 succeeded at 2189 (offset -85 lines).
+2 out of 8 hunks FAILED
+checking file MSDK/ble/app/app_adv_mgr.c
+checking file MSDK/ble/app/app_adv_mgr.h
+base_rc=1

@@ -1,0 +1,8 @@
+patching file MSDK/app/atcmd.c
+patching file MSDK/app/atcmd_tcpip.c
+patching file MSDK/app/atcmd_tcpip.h
+patching file MSDK/app/atcmd_wifi.c
+patching file MSDK/app/atcmd_mqtt.c
+patching file MSDK/ble/app/atcmd_ble.c
+patching file MSDK/ble/app/app_adv_mgr.c
+patching file MSDK/ble/app/app_adv_mgr.h
