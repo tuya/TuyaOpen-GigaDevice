@@ -126,6 +126,8 @@ extern "C" {
 
 #define TCP_MSS                       1460
 #define PBUF_POOL_SIZE                (0)
+#define LWIP_NETIF_TX_SINGLE_PBUF     1
+#define LWIP_SUPPORT_CUSTOM_PBUF      1
 #define LWIP_WND_SCALE                1
 #define TCP_RCV_SCALE                 2
 #define TCP_SNDLOWAT                  LWIP_MIN(LWIP_MAX(((TCP_SND_BUF)/4),               \

@@ -22,6 +22,7 @@
 #define GW_SPI_READY_PIN GPIO_PIN_4
 #define GW_SPI_DMA_FRAMES 2U
 #define GW_SPI_DMA_BYTES (GW_SPI_DMA_FRAMES * VW553_SPI_FRAME_SIZE)
+#define GW_SPI_RX_INVALID_REARM_LIMIT 1U
 
 typedef struct {
     uint8_t bytes[GW_SPI_QUEUE_CAPACITY];
@@ -41,6 +42,7 @@ static volatile size_t s_rx_target_received;
 static volatile int s_rx_result;
 static volatile int s_running;
 static volatile int s_reset_requested;
+static unsigned s_invalid_rx_run;
 static os_task_t s_task;
 static vw553_spi_link_t s_link;
 static uint8_t s_dma_rx[GW_SPI_DMA_FRAMES][VW553_SPI_FRAME_SIZE] __attribute__((aligned(4)));
@@ -331,8 +333,18 @@ static void gateway_spi_process_rx_frame(uint8_t index, unsigned *diag_frames)
 #endif
     if (vw553_spi_frame_decode(s_dma_rx[index], &(uint8_t){0}, &(uint16_t){0},
                                &(uint16_t){0}, &incoming, &incoming_len) != 0) {
+        if (++s_invalid_rx_run >= GW_SPI_RX_INVALID_REARM_LIMIT) {
+            s_invalid_rx_run = 0U;
+            vw553_spi_link_init(&s_link);
+            transport_reset_session();
+            gateway_spi_hw_reset();
+#if defined(VW553_GATEWAY_DIAGNOSTICS) && VW553_GATEWAY_DIAGNOSTICS
+            app_print("SPI_RX_REARM ms=%u\r\n", (unsigned)tick_ms());
+#endif
+        }
         return;
     }
+    s_invalid_rx_run = 0U;
     accept_payload = (incoming_len == 0U) || transport_can_accept(incoming_len);
     had_pending = s_link.pending_valid;
     previous_pending_len = s_link.pending_len;
