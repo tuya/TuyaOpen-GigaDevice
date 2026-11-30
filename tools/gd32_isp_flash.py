@@ -8,9 +8,11 @@ gd32_mass_flash.py drives GD32MassProductionTool_CMD.exe, which enumerates
 ports through WMI and addresses them as COMx - neither exists on Linux. This is
 the same two-stage flow, spoken directly over pyserial:
 
-1. ROM bootloader ISP (57600 8E1, BOOT0 high at reset). A GD variant of the ST
-   bootloader protocol: 0x7F handshake, 0x31 write-memory, 0x21 go. Used to
-   place the vendor's xmodem loader in SRAM at 0x20002000 and jump to it.
+1. ROM bootloader ISP (57600 8E1 by default, BOOT0 high at reset). Some board
+   variants use another rate, so callers may pass isp_baud explicitly. A GD
+   variant of the ST bootloader protocol: 0x7F handshake, 0x31 write-memory,
+   0x21 go. Used to place the vendor's xmodem loader in SRAM at 0x20002000 and
+   jump to it.
 2. The loader's own protocol (8N1): a sync byte, then single-byte commands for
    chip id, flash erase, baudrate and frame size, followed by an xmodem-1K
    variant whose blocks carry a 4-byte destination address, and finally a
@@ -123,11 +125,13 @@ class _Link:
         # Leave the modem lines alone: on a CH340 board they can be wired to
         # reset, and a reset here drops the chip out of ISP mode - BOOT0 is a
         # button the user has already let go of by the time we open the port.
-        self.ser = serial.Serial(port, baud, bytesize=8, parity=parity,
-                                 stopbits=1, timeout=1, dsrdtr=False,
-                                 rtscts=False)
+        self.ser = serial.Serial(
+            port=None, baudrate=baud, bytesize=8, parity=parity,
+            stopbits=1, timeout=1, dsrdtr=False, rtscts=False)
         self.ser.dtr = False
         self.ser.rts = False
+        self.ser.port = port
+        self.ser.open()
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
 
@@ -323,6 +327,39 @@ class SramLoader:
         self.link.write(bytes([CMD_IMGDONE, 1 if ok else 0]))
 
 
+def _wait_at_ready(link, timeout: float) -> bool:
+    """Observe the gateway's startup marker without printing its UART log."""
+    previous_timeout = link.ser.timeout
+    link.ser.timeout = 0.1
+    deadline = time.monotonic() + timeout
+    tail = b""
+    try:
+        while time.monotonic() < deadline:
+            tail = (tail + link.ser.read(min(max(link.ser.in_waiting, 1), 4096)))[-256:]
+            if b"VW553_AT_READY" in tail:
+                return True
+        return False
+    finally:
+        link.ser.timeout = previous_timeout
+
+
+def _start_at_application(link, flash_addr: int, logger=None, isp_baud: int = ISP_BAUD) -> None:
+    link.reopen(115200, serial.PARITY_NONE)
+    if _wait_at_ready(link, 2.0):
+        _log(logger, "info", "AT application startup confirmed")
+        return
+    # IMGDONE may reset into ROM again when the shared BOOT line is still high.
+    link.reopen(isp_baud, serial.PARITY_EVEN)
+    rom = RomIsp(link, logger)
+    if not rom.sync(window=2.0):
+        raise FlashError("Image verified, but ROM handover/AT startup was not confirmed.")
+    rom.go(flash_addr)
+    link.reopen(115200, serial.PARITY_NONE)
+    if not _wait_at_ready(link, 10.0):
+        raise FlashError("Image verified and ROM GO accepted, but AT startup marker is missing.")
+    _log(logger, "info", "ROM GO accepted; AT application startup confirmed")
+
+
 def _expected_hash(image: bytes) -> bytes:
     """SHA-256 over the image padded to a word boundary, as the loader hashes it."""
     aligned = (len(image) + 3) & ~3
@@ -379,6 +416,13 @@ def flash_firmware(
         result["message"] = f"Invalid baud: {baud}"
         return result
 
+    try:
+        isp_baud = int(kwargs.get("isp_baud", ISP_BAUD))
+    except (TypeError, ValueError):
+        result["message"] = f"Invalid ISP baud: {kwargs.get('isp_baud')}"
+        return result
+    result["isp_baud"] = isp_baud
+
     flash_addr = int(str(start), 0) if start else FLASH_BASE
     image = Path(binfile).read_bytes()
     link = None
@@ -393,7 +437,7 @@ def flash_firmware(
         # trying it first is free - and it keeps "press the buttons, then run
         # the command" working, which is how the vendor tool behaves.
         result["stage"] = "isp"
-        link = _Link(port, ISP_BAUD, serial.PARITY_EVEN, logger)
+        link = _Link(port, isp_baud, serial.PARITY_EVEN, logger)
         isp = RomIsp(link, logger)
         loader = SramLoader(link, logger)
         in_isp = isp.sync(window=ISP_FIRST_TRY)
@@ -414,7 +458,7 @@ def flash_firmware(
 
         if not already_running:
             result["stage"] = "isp"
-            link.reopen(ISP_BAUD, serial.PARITY_EVEN)
+            link.reopen(isp_baud, serial.PARITY_EVEN)
             waiting = lambda: _log(  # noqa: E731 - one-liner notice, not logic
                 logger, "info",
                 "waiting for the board: hold BOOT0, tap RESET, release both "
@@ -478,6 +522,12 @@ def flash_firmware(
             raise FlashError(
                 f"Verify failed: flash hash {got.hex()} != image {want.hex()}")
         _log(logger, "info", "verify ok")
+
+        result["verified"] = True
+        if str(device).upper() in ("GD32VW553", "GD32VW553H") and kwargs.get("auto_start", True):
+            result["stage"] = "start"
+            _start_at_application(link, flash_addr, logger, isp_baud)
+            result["application_started"] = True
 
         result["stage"] = "done"
         result["success"] = True
