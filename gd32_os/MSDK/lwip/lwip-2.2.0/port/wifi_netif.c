@@ -610,7 +610,10 @@ void *net_buf_tx_info(net_buf_tx_t *buf, uint16_t *tot_len, int *seg_cnt,
                       uint32_t seg_addr[], uint16_t seg_len[])
 {
     int idx, seg_cnt_max = *seg_cnt;
+    struct pbuf *first_buf = buf;
     uint16_t length = buf->tot_len;
+    uint16_t first_total_len = length;
+    uint16_t chain_len = pbuf_clen(first_buf);
     void *headroom;
 
     *tot_len = length;
@@ -651,7 +654,9 @@ void *net_buf_tx_info(net_buf_tx_t *buf, uint16_t *tot_len, int *seg_cnt,
     if (length != 0)
     {
         // The complete buffer must be included in all the segments
-        dbg_print(ERR, "remaining length != 0\r\n");
+        dbg_print(ERR, "remaining length != 0 (segments=%d/%d chain=%u total=%u covered=%u)\r\n",
+                  idx, seg_cnt_max, (unsigned)chain_len, (unsigned)first_total_len,
+                  (unsigned)(first_total_len - length));
         return NULL;
     }
 
