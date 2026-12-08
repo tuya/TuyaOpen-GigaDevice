@@ -89,6 +89,18 @@ scripts/images/image-all.bin
 | 默认传输 | UART；可用 `VW553_GATEWAY_TRANSPORT=SPI` 构建 SPI 候选 |
 | 芯片 | GD32VW553HMQ6 |
 
+## On-demand receive result
+
+`AT+CIPRECVDATA=<fd>,<recv_len>` uses three unambiguous outcomes:
+
+| 模块响应 | 含义 |
+|---|---|
+| `+CIPRECVDATA:<fd>,<len>:` followed by `OK` | 返回了 `len` 字节数据 |
+| `OK` without a `+CIPRECVDATA` frame | 当前暂时无数据；socket 保持有效 |
+| `ERROR` | 真正的接收错误；如同时产生 CLOSE 事件，则表示 socket 已关闭 |
+
+瞬时的 `EAGAIN/EWOULDBLOCK/ENOMEM/ENOBUFS/EINTR` 不得再以 `ERROR` 表示，否则主机无法区分空队列和断链。
+
 ## H779 接线
 
 ```text
