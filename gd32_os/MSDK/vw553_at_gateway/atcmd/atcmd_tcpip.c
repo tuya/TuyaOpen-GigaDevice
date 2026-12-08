@@ -2810,10 +2810,16 @@ void at_cip_recvdata(int argc, char **argv)
                               ((errno == EAGAIN) || (errno == EWOULDBLOCK) ||
                                (errno == ENOMEM) || (errno == ENOBUFS) || (errno == EINTR));
             sys_mfree(recv_data);
-            if (!transient) {
-                cip_info_cli_free_reason(idx, recv_sz == 0 ? "REMOTE_EOF" : "REMOTE_ERROR");
-                close(fd);
+            if (transient) {
+                /* RXREADY and CIPRECVDATA use different schedulers. A stale
+                 * readiness notification must be distinguishable from a
+                 * terminal socket error: OK means "no data right now", while
+                 * ERROR remains reserved for a real receive failure/EOF. */
+                AT_RSP_OK();
+                return;
             }
+            cip_info_cli_free_reason(idx, recv_sz == 0 ? "REMOTE_EOF" : "REMOTE_ERROR");
+            close(fd);
             goto Error;
         }
 

@@ -74,7 +74,7 @@ typedef enum _mux_mode {
 } mux_mode_t;
 
 #define MAX_RECV_DATA_NUM_IN_LIST 20
-#define AT_ONDEMAND_RX_MAX_LEN 2048
+#define AT_ONDEMAND_RX_MAX_LEN 4096
 #define CIP_MAX_SEND 4096U
 typedef struct _client_info {
     int         fd;
