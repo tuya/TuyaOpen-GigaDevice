@@ -101,6 +101,17 @@ scripts/images/image-all.bin
 
 瞬时的 `EAGAIN/EWOULDBLOCK/ENOMEM/ENOBUFS/EINTR` 不得再以 `ERROR` 表示，否则主机无法区分空队列和断链。
 
+`ENOTCONN`、TCP `recv()==0` 是终止状态，必须触发 close event 并回收
+socket，不能伪装成“暂时无数据”。UDP 零长度报文仍按可重试的空队列处理。
+
+## Socket receive worker lifecycle
+
+`Cip Rcv` 是 AT 会话级常驻 worker，不随最后一个客户端 socket 的关闭而
+销毁。`CIPMUX=1` 下 `AT+CIPCLOSE=<con_id>` 只设置该 socket 的
+`stop_flag`，由 worker 完成回收；只有 `AT+RST`、模块复位或显式关闭全部
+socket 才设置 `cip_task_terminate`。这样可以避免每次 DNS/短连接请求都
+创建和销毁接收任务，防止 `select`/RXREADY 在任务切换窗口丢失。
+
 ## H779 接线
 
 ```text

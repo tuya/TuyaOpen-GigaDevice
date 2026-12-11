@@ -2159,17 +2159,11 @@ static void cip_recv_task(void *param)
                 AT_TRACE("close %d.\r\n", close_fd);
             }
         }
-        if (cip_info_valid_fd_cnt_get() == 0) {
-            int any_listener = 0;
-            for (s = 0; s < MAX_SERVER_NUM; s++) {
-                if (cip_info.srv[s].fd >= 0) {
-                    any_listener = 1;
-                }
-            }
-            if (!any_listener) {
-                cip_task_terminate = 1;
-            }
-        }
+        /* Keep the receive worker alive across ordinary socket close/reopen
+         * cycles. Tearing it down after the last DNS request and recreating it
+         * on the next CIPSTART leaves a race where select/receive readiness can
+         * be lost and emits a spurious TASK_CLEANUP event. AT+RST and module
+         * reset still set cip_task_terminate and reclaim the worker. */
     }
 
     /* Exit */
@@ -2807,8 +2801,17 @@ void at_cip_recvdata(int argc, char **argv)
         cip_info.cli[idx].rx_ready_notified = 0;
         if (recv_sz <= 0) {
             bool transient = (recv_sz < 0) &&
-                              ((errno == EAGAIN) || (errno == EWOULDBLOCK) ||
-                               (errno == ENOMEM) || (errno == ENOBUFS) || (errno == EINTR));
+                             ((errno == EAGAIN) || (errno == EWOULDBLOCK) ||
+                              (errno == ENOMEM) || (errno == ENOBUFS) || (errno == EINTR));
+            /* A TCP read of zero is EOF; ENOTCONN means the socket has already
+             * left the connected state. Neither is a stale RXREADY. Reporting
+             * them as "no data" strands the host on a dead con_id and causes a
+             * long retry loop. UDP zero-length datagrams remain retryable. */
+            if (recv_sz == 0 && cip_info.cli[idx].type == CIP_TYPE_UDP) {
+                transient = true;
+            }
+            AT_TRACE("CIPRECVDATA empty fd=%d idx=%d recv_sz=%d errno=%d transient=%d\r\n",
+                     fd, idx, recv_sz, errno, transient);
             sys_mfree(recv_data);
             if (transient) {
                 /* RXREADY and CIPRECVDATA use different schedulers. A stale
@@ -3199,7 +3202,6 @@ void at_cip_close(int argc, char **argv)
 {
     int con_id, i;
     char *endptr = NULL;
-    int active_sock_num = 0;
 
     AT_RSP_START(128);
     if (argc == 1) {
@@ -3243,26 +3245,11 @@ void at_cip_close(int argc, char **argv)
             if (multi_connection_enable == 0) {
                 at_cip_close_all();
             } else {
-                if (cip_info.local_srv_fd != -1) {
-                    active_sock_num++;
-                }
-                if (active_sock_num == 0) {
-                    for (i = 0; i < MAX_CLIENT_NUM; i++) {
-                        if (con_id == i) {
-                            continue;
-                        }
-                        if (cip_info.cli[i].fd > -1) {
-                            active_sock_num++;
-                            break;
-                        }
-                    }
-                }
-
-                if (active_sock_num > 0) {
-                    cip_info.cli[con_id].stop_flag = 1;
-                } else {
-                    at_cip_close_all();
-                }
+                /* In multiplex mode the receive worker is shared by all
+                 * sockets. Let it retire this socket through stop_flag instead
+                 * of tearing down the worker when this happens to be the last
+                 * active connection. */
+                cip_info.cli[con_id].stop_flag = 1;
             }
             AT_RSP("CLOSED %d\r\n", con_id);
         }

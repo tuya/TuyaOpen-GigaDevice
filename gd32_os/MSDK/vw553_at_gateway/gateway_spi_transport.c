@@ -22,7 +22,7 @@
 #define GW_SPI_READY_PIN GPIO_PIN_4
 #define GW_SPI_DMA_FRAMES 2U
 #define GW_SPI_DMA_BYTES (GW_SPI_DMA_FRAMES * VW553_SPI_FRAME_SIZE)
-#define GW_SPI_RX_INVALID_REARM_LIMIT 1U
+#define GW_SPI_RX_INVALID_REARM_LIMIT 4U
 
 typedef struct {
     uint8_t bytes[GW_SPI_QUEUE_CAPACITY];
@@ -52,7 +52,8 @@ static gateway_spi_rx_can_accept_fn s_can_accept;
 static gateway_spi_rx_fn s_receive;
 static gateway_spi_reset_fn s_reset;
 
-static void gateway_spi_prepare_tx_frame(void);
+static void gateway_spi_prepare_tx_frame(unsigned index);
+static void gateway_spi_prepare_both_tx_frames(void);
 static void gateway_spi_dma_start(void);
 
 static void set_ready(FlagStatus level)
@@ -207,7 +208,7 @@ static void gateway_spi_hw_reset(void)
     spi_crc_error_clear();
     spi_rx_flush();
     spi_enable();
-    gateway_spi_prepare_tx_frame();
+    gateway_spi_prepare_both_tx_frames();
     gateway_spi_dma_start();
 }
 
@@ -290,24 +291,32 @@ static void transport_deliver(const uint8_t *data, size_t len)
     }
 }
 
-static void gateway_spi_prepare_tx_frame(void)
+static void gateway_spi_prepare_tx_frame(unsigned index)
 {
     uint8_t tx_stream[VW553_SPI_PAYLOAD_SIZE];
     size_t tx_stream_len = 0U;
 
-    if (s_link.pending_valid) {
+    if (index >= GW_SPI_DMA_FRAMES || s_link.pending_valid) {
         return;
     }
+#if defined(VW553_GATEWAY_SPI_CS_ONLY) && VW553_GATEWAY_SPI_CS_ONLY
+    if (s_link.established && spi_nss_status_get() == RESET) {
+        return;
+    }
+#endif
     if (s_link.hello_received && s_link.established) {
         sys_mutex_get(&s_tx_lock);
         tx_stream_len = queue_copy_out(&s_tx_queue, tx_stream, sizeof(tx_stream));
         sys_mutex_put(&s_tx_lock);
     }
-    if (vw553_spi_link_prepare(&s_link, tx_stream, tx_stream_len, s_dma_tx[0]) != 0) {
+    if (vw553_spi_link_prepare(&s_link, tx_stream, tx_stream_len, s_dma_tx[index]) != 0) {
         return;
     }
-    /* Both circular slots carry the current stop-and-wait response. The next
-     * slot is therefore always armed before the master's next CS window. */
+}
+
+static void gateway_spi_prepare_both_tx_frames(void)
+{
+    gateway_spi_prepare_tx_frame(0U);
     memcpy(s_dma_tx[1], s_dma_tx[0], VW553_SPI_FRAME_SIZE);
 }
 
@@ -318,6 +327,7 @@ static void gateway_spi_process_rx_frame(uint8_t index, unsigned *diag_frames)
     uint16_t previous_pending_len;
     bool had_pending;
     bool accept_payload;
+    bool was_established;
     vw553_spi_rx_result_t rx_result;
 
     if (index >= GW_SPI_DMA_FRAMES) {
@@ -348,11 +358,12 @@ static void gateway_spi_process_rx_frame(uint8_t index, unsigned *diag_frames)
     accept_payload = (incoming_len == 0U) || transport_can_accept(incoming_len);
     had_pending = s_link.pending_valid;
     previous_pending_len = s_link.pending_len;
+    was_established = s_link.established;
     rx_result = vw553_spi_link_receive(&s_link, s_dma_rx[index], accept_payload,
                                        &incoming, &incoming_len);
     if (rx_result == VW553_SPI_RX_RESYNC) {
         transport_reset_session();
-        gateway_spi_prepare_tx_frame();
+        gateway_spi_prepare_both_tx_frames();
         return;
     }
     if (rx_result == VW553_SPI_RX_ACCEPTED) {
@@ -369,7 +380,11 @@ static void gateway_spi_process_rx_frame(uint8_t index, unsigned *diag_frames)
         }
 #endif
     }
-    gateway_spi_prepare_tx_frame();
+    if (!s_link.established || (!was_established && s_link.established)) {
+        gateway_spi_prepare_both_tx_frames();
+    } else {
+        gateway_spi_prepare_tx_frame(index);
+    }
 }
 
 static void gateway_spi_task(void *arg)
@@ -440,7 +455,7 @@ int gateway_spi_transport_init(gateway_spi_rx_can_accept_fn can_accept,
     }
     gateway_spi_gpio_init();
     gateway_spi_hw_init();
-    gateway_spi_prepare_tx_frame();
+    gateway_spi_prepare_both_tx_frames();
     gateway_spi_dma_start();
     s_running = 1;
     s_task = sys_task_create_dynamic((const uint8_t *)"GW_SPI", GW_SPI_TASK_STACK,
