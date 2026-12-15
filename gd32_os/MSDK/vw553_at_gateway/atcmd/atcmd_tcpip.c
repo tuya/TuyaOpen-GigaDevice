@@ -76,11 +76,23 @@ static cip_passth_info_t cip_passth_info;
 #define CIP_TX_QUEUE_MAX_FRAMES       8U
 #define CIP_TX_QUEUE_MAX_BYTES        16384U
 #define CIP_TX_QUEUE_GLOBAL_MAX_BYTES 32768U
+/* lwIP may reject an entire nonblocking write when the peer window is smaller
+ * than the requested block. Feed it small quanta so the per-client queue can
+ * advance under backpressure instead of stalling on a 4 KiB frame head. */
+#define CIP_TX_SEND_QUANTUM           1024U
+#define CIP_TX_PENDING_SELECT_US      20000U
+/* A slow link may still make progress, but ten seconds with no TX byte
+ * movement is a dead egress path for this adapter. */
+#define CIP_TX_STALL_TIMEOUT_MS       10000U
 
 static uint32_t cip_tx_queued_bytes;
 static os_mutex_t cip_tx_queue_lock;
+static uint32_t cip_tx_progress_ms[MAX_CLIENT_NUM];
 static uint32_t cip_tx_busy_log_ms[MAX_CLIENT_NUM];
 static uint32_t cip_tx_block_log_ms[MAX_CLIENT_NUM];
+static uint32_t cip_tx_reserved_bytes;
+static uint32_t cip_tx_reserved_frames;
+static int cip_tx_reserved_index = -1;
 static const gateway_tx_queue_limits_t cip_tx_limits = {
     .max_frames = CIP_TX_QUEUE_MAX_FRAMES,
     .max_bytes = CIP_TX_QUEUE_MAX_BYTES,
@@ -96,14 +108,90 @@ int local_sock_send = -1;
  * local_sock_send. The AT task waits on this before acknowledging CIPSTART. */
 static volatile int local_sock_ready = 0;
 
+static void cip_tx_reservation_cancel_locked(int index)
+{
+    if (cip_tx_reserved_index == index) {
+        cip_tx_reserved_index = -1;
+        cip_tx_reserved_bytes = 0U;
+        cip_tx_reserved_frames = 0U;
+    }
+}
+
 static void cip_tx_queue_clear(int index)
 {
     if (index < 0 || index >= MAX_CLIENT_NUM) {
         return;
     }
     sys_mutex_get(&cip_tx_queue_lock);
+    cip_tx_reservation_cancel_locked(index);
     gateway_tx_queue_clear(&cip_info.cli[index].tx_queue, &cip_tx_queued_bytes, &cip_tx_allocator);
     sys_mutex_put(&cip_tx_queue_lock);
+}
+
+static bool cip_tx_reserve(int index, uint32_t len)
+{
+    if (index < 0 || index >= MAX_CLIENT_NUM || len == 0U) {
+        return false;
+    }
+    sys_mutex_get(&cip_tx_queue_lock);
+    bool available = cip_tx_reserved_index < 0 &&
+                     cip_info.cli[index].fd >= 0 &&
+                     cip_info.cli[index].tx_queue.queued_frames + 1U <= CIP_TX_QUEUE_MAX_FRAMES &&
+                     cip_info.cli[index].tx_queue.queued_bytes + len <= CIP_TX_QUEUE_MAX_BYTES &&
+                     cip_tx_queued_bytes + len <= CIP_TX_QUEUE_GLOBAL_MAX_BYTES;
+    if (available) {
+        cip_tx_reserved_index = index;
+        cip_tx_reserved_bytes = len;
+        cip_tx_reserved_frames = 1U;
+    }
+    uint32_t queued_frames = cip_info.cli[index].tx_queue.queued_frames;
+    uint32_t queued_bytes = cip_info.cli[index].tx_queue.queued_bytes;
+    uint32_t global_bytes = cip_tx_queued_bytes;
+    sys_mutex_put(&cip_tx_queue_lock);
+    if (!available) {
+        uint32_t now = sys_current_time_get();
+        if ((uint32_t)(now - cip_tx_busy_log_ms[index]) >= 1000U) {
+            cip_tx_busy_log_ms[index] = now;
+            app_print("TXQ_RESERVE_BUSY idx=%d len=%u frames=%u/%u bytes=%u/%u global=%u/%u\r\n",
+                      index, len, queued_frames, CIP_TX_QUEUE_MAX_FRAMES, queued_bytes,
+                      CIP_TX_QUEUE_MAX_BYTES, global_bytes, CIP_TX_QUEUE_GLOBAL_MAX_BYTES);
+        }
+    }
+    return available;
+}
+
+static void cip_tx_reservation_cancel(int index)
+{
+    if (index < 0 || index >= MAX_CLIENT_NUM) {
+        return;
+    }
+    sys_mutex_get(&cip_tx_queue_lock);
+    cip_tx_reservation_cancel_locked(index);
+    sys_mutex_put(&cip_tx_queue_lock);
+}
+
+static bool cip_tx_commit(int index, uint8_t *data, uint32_t len)
+{
+    if (index < 0 || index >= MAX_CLIENT_NUM || data == NULL || len == 0U) {
+        return false;
+    }
+    sys_mutex_get(&cip_tx_queue_lock);
+    if (cip_tx_reserved_index != index || cip_tx_reserved_bytes != len ||
+        cip_tx_reserved_frames != 1U) {
+        sys_mutex_put(&cip_tx_queue_lock);
+        return false;
+    }
+    cip_tx_reserved_index = -1;
+    cip_tx_reserved_bytes = 0U;
+    cip_tx_reserved_frames = 0U;
+    bool was_empty = !gateway_tx_queue_has_pending(&cip_info.cli[index].tx_queue);
+    bool queued = gateway_tx_queue_push(&cip_info.cli[index].tx_queue, data, len, &cip_tx_limits,
+                                        &cip_tx_queued_bytes, &cip_tx_allocator);
+    if (queued && was_empty) {
+        cip_tx_progress_ms[index] = sys_current_time_get();
+    }
+    sys_mutex_put(&cip_tx_queue_lock);
+    return queued;
 }
 
 static bool cip_tx_enqueue(int index, uint8_t *data, uint32_t len)
@@ -112,8 +200,30 @@ static bool cip_tx_enqueue(int index, uint8_t *data, uint32_t len)
         return false;
     }
     sys_mutex_get(&cip_tx_queue_lock);
-    bool queued = gateway_tx_queue_push(&cip_info.cli[index].tx_queue, data, len, &cip_tx_limits,
+    gateway_tx_queue_limits_t limits = cip_tx_limits;
+    if (cip_tx_reserved_index == index) {
+        if (cip_tx_reserved_frames >= limits.max_frames) {
+            limits.max_frames = 0U;
+        } else {
+            limits.max_frames -= cip_tx_reserved_frames;
+        }
+        if (cip_tx_reserved_bytes >= limits.max_bytes) {
+            limits.max_bytes = 0U;
+        } else {
+            limits.max_bytes -= cip_tx_reserved_bytes;
+        }
+    }
+    if (cip_tx_reserved_bytes >= limits.global_max_bytes) {
+        limits.global_max_bytes = 0U;
+    } else {
+        limits.global_max_bytes -= cip_tx_reserved_bytes;
+    }
+    bool was_empty = !gateway_tx_queue_has_pending(&cip_info.cli[index].tx_queue);
+    bool queued = gateway_tx_queue_push(&cip_info.cli[index].tx_queue, data, len, &limits,
                                         &cip_tx_queued_bytes, &cip_tx_allocator);
+    if (queued && was_empty) {
+        cip_tx_progress_ms[index] = sys_current_time_get();
+    }
     uint32_t queued_frames = cip_info.cli[index].tx_queue.queued_frames;
     uint32_t queued_bytes = cip_info.cli[index].tx_queue.queued_bytes;
     uint32_t global_bytes = cip_tx_queued_bytes;
@@ -186,8 +296,12 @@ void cip_info_init(void)
     sys_memset(&cip_info, 0, sizeof(cip_info));
     cip_tx_queued_bytes = 0U;
     sys_mutex_init(&cip_tx_queue_lock);
+    sys_memset(cip_tx_progress_ms, 0, sizeof(cip_tx_progress_ms));
     sys_memset(cip_tx_busy_log_ms, 0, sizeof(cip_tx_busy_log_ms));
     sys_memset(cip_tx_block_log_ms, 0, sizeof(cip_tx_block_log_ms));
+    cip_tx_reserved_bytes = 0U;
+    cip_tx_reserved_frames = 0U;
+    cip_tx_reserved_index = -1;
     cip_info.trans_intvl = CIP_TRANSFER_INTERVAL_DEFAULT; //ms
     for (s = 0; s < MAX_SERVER_NUM; s++) {
         cip_info.srv[s].fd = -1;
@@ -276,6 +390,8 @@ static int cip_info_cli_store(int con_id, int fd, char *type, uint8_t role,
     cip_info.cli[idx].local_port = local_port;
     cip_info.cli[idx].listener_fd = listener_fd;
     gateway_tx_queue_init(&cip_info.cli[idx].tx_queue);
+    cip_tx_progress_ms[idx] = sys_current_time_get();
+    cip_tx_block_log_ms[idx] = 0U;
 #if defined(CONFIG_ATCMD_SPI) || defined(VW553_GATEWAY_SPI)
     cip_info.cli[idx].rx_ready_notified = 0;
 #endif
@@ -512,6 +628,8 @@ static int cip_tcp_send_all(int fd, const uint8_t *data, uint32_t length)
 typedef struct {
     int fd;
     int error;
+    uint8_t lock_busy;
+    uint8_t write_ready;
 } cip_tx_send_context_t;
 
 static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, uint32_t length,
@@ -527,6 +645,7 @@ static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, 
         return GATEWAY_TX_SEND_ERROR;
     }
     if (sys_mutex_try_get(&cip_info.cli[index].socket_lock, 0) != OS_OK) {
+        send_context->lock_busy = 1U;
         send_context->error = EAGAIN;
         if (error != NULL) {
             *error = EAGAIN;
@@ -534,11 +653,13 @@ static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, 
         return GATEWAY_TX_SEND_WOULD_BLOCK;
     }
 
-    int result = send(send_context->fd, (void *)data, length, MSG_DONTWAIT);
+    uint32_t quantum = length > CIP_TX_SEND_QUANTUM ? CIP_TX_SEND_QUANTUM : length;
+    int result = send(send_context->fd, (void *)data, quantum, MSG_DONTWAIT);
     int send_errno = errno;
     sys_mutex_put(&cip_info.cli[index].socket_lock);
 
     if (result > 0) {
+        cip_tx_progress_ms[index] = sys_current_time_get();
         *sent = (uint32_t)result;
         return GATEWAY_TX_SEND_SENT;
     }
@@ -556,13 +677,18 @@ static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, 
 /* Drain one client's queued TCP payload without blocking the Cip Rcv task.
  * SEND OK is emitted when the payload is queued; a later fatal error is
  * reported through +TY553XCLOSE(...,TX_ERROR). */
-static bool cip_tx_drain_client(int index)
+static bool cip_tx_drain_client(int index, bool write_ready)
 {
     if (index < 0 || index >= MAX_CLIENT_NUM || cip_info.cli[index].fd < 0) {
         return false;
     }
 
-    cip_tx_send_context_t context = {.fd = cip_info.cli[index].fd, .error = 0};
+    cip_tx_send_context_t context = {
+        .fd = cip_info.cli[index].fd,
+        .error = 0,
+        .lock_busy = 0U,
+        .write_ready = write_ready ? 1U : 0U,
+    };
     sys_mutex_get(&cip_tx_queue_lock);
     gateway_tx_drain_result_t result =
         gateway_tx_queue_drain(&cip_info.cli[index].tx_queue, cip_tx_send, &context,
@@ -576,11 +702,23 @@ static bool cip_tx_drain_client(int index)
     sys_mutex_put(&cip_tx_queue_lock);
     if (result == GATEWAY_TX_DRAIN_PENDING) {
         uint32_t now = sys_current_time_get();
+        uint32_t stalled_ms = (uint32_t)(now - cip_tx_progress_ms[index]);
+        if (queued_frames != 0U && stalled_ms >= CIP_TX_STALL_TIMEOUT_MS) {
+            app_print("TXQ_STALL idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%lums\r\n",
+                      index, context.error, context.lock_busy, context.write_ready,
+                      queued_frames, queued_bytes, head_sent, head_length, global_bytes,
+                      (unsigned long)stalled_ms);
+            int fd = cip_info.cli[index].fd;
+            cip_info_cli_free_reason(index, "TX_ERROR");
+            close(fd);
+            return false;
+        }
         if ((uint32_t)(now - cip_tx_block_log_ms[index]) >= 1000U) {
             cip_tx_block_log_ms[index] = now;
-            app_print("TXQ_BLOCK idx=%d errno=%d frames=%u bytes=%u head=%u/%u global=%u\r\n",
-                      index, context.error, queued_frames, queued_bytes,
-                      head_sent, head_length, global_bytes);
+            app_print("TXQ_BLOCK idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%lums\r\n",
+                      index, context.error, context.lock_busy, context.write_ready,
+                      queued_frames, queued_bytes, head_sent, head_length, global_bytes,
+                      (unsigned long)stalled_ms);
         }
     }
     if (result != GATEWAY_TX_DRAIN_ERROR) {
@@ -751,10 +889,34 @@ static int at_tcp_send(int fd, uint32_t tx_len)
     char *tx_buf = NULL;
     int cnt = 0;
     int retry_cnt = 10;
+    int idx = cip_info_cli_find(fd);
+    bool normal_mode = cip_info.trans_mode == CIP_TRANS_MODE_NORMAL;
+    bool reserved = false;
     struct at_local_tcp_send send_data;
+
+    if (normal_mode && idx < 0) {
+        AT_RSP_START(16);
+        AT_RSP("SEND FAIL\r\n");
+        AT_RSP_ERR();
+        return -1;
+    }
+
+    /* Reserve queue capacity before asking the host for a prompt. A full
+     * queue must reject the CIPSEND command, not consume and discard a full
+     * payload over SPI. */
+    if (normal_mode) {
+        if (!cip_tx_reserve(idx, tx_len)) {
+            AT_RSP_START(32);
+            AT_RSP("SEND BUSY\r\n");
+            AT_RSP_OK();
+            return 1;
+        }
+        reserved = true;
+    }
 
     tx_buf = sys_zalloc(tx_len);
     if (NULL == tx_buf) {
+        if (reserved) cip_tx_reservation_cancel(idx);
         AT_TRACE("Allocate client buffer failed (len = %u).\r\n", tx_len);
         AT_RSP_START(16);
         AT_RSP("SEND FAIL\r\n");
@@ -764,6 +926,7 @@ static int at_tcp_send(int fd, uint32_t tx_len)
     }
 
     if (at_hw_dma_receive_with_prompt((uint32_t)tx_buf, tx_len, ">\r\n", 3) != 0) {
+        if (reserved) cip_tx_reservation_cancel(idx);
         AT_TRACE("Receive tcp payload failed (len = %u).\r\n", tx_len);
         sys_mfree(tx_buf);
         AT_RSP_START(16);
@@ -772,9 +935,8 @@ static int at_tcp_send(int fd, uint32_t tx_len)
         AT_RSP_FREE();
         return -1;
     }
-    if (cip_info.trans_mode == CIP_TRANS_MODE_NORMAL) {
-        int idx = cip_info_cli_find(fd);
-        if (idx >= 0 && cip_tx_enqueue(idx, (uint8_t *)tx_buf, tx_len)) {
+    if (normal_mode) {
+        if (cip_tx_commit(idx, (uint8_t *)tx_buf, tx_len)) {
             /* The data now belongs to the per-client queue. The Cip Rcv task
              * gets only a small wake datagram, so a busy RX path can no longer
              * fill the local socket with complete 2KB audio frames. */
@@ -789,15 +951,11 @@ static int at_tcp_send(int fd, uint32_t tx_len)
             return 1;
         }
 
+        cip_tx_reservation_cancel(idx);
         sys_mfree(tx_buf);
-        AT_RSP_START(32);
-        if (idx >= 0) {
-            AT_RSP("SEND BUSY\r\n");
-            AT_RSP_OK();
-        } else {
-            AT_RSP("SEND FAIL\r\n");
-            AT_RSP_ERR();
-        }
+        AT_RSP_START(16);
+        AT_RSP("SEND FAIL\r\n");
+        AT_RSP_ERR();
         return 1;
     }
 
@@ -1828,7 +1986,7 @@ static void cip_recv_task(void *param)
         }
         status = select(max_fd_num + 1, &read_set, &write_set, &except_set, &timeout);
         timeout.tv_sec = 0;
-        timeout.tv_usec = cip_tx_has_pending() ? 20000 : 200000;
+        timeout.tv_usec = cip_tx_has_pending() ? CIP_TX_PENDING_SELECT_US : 200000U;
 
         for (i = 0; i < MAX_CLIENT_NUM; i++) {
             if (cip_info.cli[i].fd >= 0 &&
@@ -1836,7 +1994,7 @@ static void cip_recv_task(void *param)
                  cip_tx_client_has_pending(i))) {
                 /* MSG_DONTWAIT makes the fallback safe when a platform's
                  * select implementation misses a write-ready edge. */
-                (void)cip_tx_drain_client(i);
+                (void)cip_tx_drain_client(i, FD_ISSET(cip_info.cli[i].fd, &write_set) != 0);
             }
         }
         for (s = 0; s < MAX_SERVER_NUM; s++) {
@@ -1934,7 +2092,7 @@ static void cip_recv_task(void *param)
                         if (send_data_local->send_data_addr == 0U &&
                             send_data_local->send_data_len == 0U) {
                             if (idx >= 0) {
-                                (void)cip_tx_drain_client(idx);
+                                (void)cip_tx_drain_client(idx, false);
                             }
                             continue;
                         }
@@ -1946,7 +2104,7 @@ static void cip_recv_task(void *param)
                             AT_RSP_OK();
                             /* Move new data toward lwIP immediately instead of
                              * waiting for the next select iteration. */
-                            (void)cip_tx_drain_client(idx);
+                            (void)cip_tx_drain_client(idx, false);
                         } else {
                             if (send_data_local->send_data_addr != 0U) {
                                 sys_mfree((void *)(uintptr_t)send_data_local->send_data_addr);

@@ -157,7 +157,7 @@ class AtTxAtomicSourceTest(unittest.TestCase):
         enqueue_body = function_body(source, "static bool cip_tx_enqueue(")
         drain_body = function_body(source, "static bool cip_tx_drain_client(")
 
-        self.assertIn("cip_tx_enqueue(idx, (uint8_t *)tx_buf, tx_len)", send_body)
+        self.assertIn("cip_tx_commit(idx, (uint8_t *)tx_buf, tx_len)", send_body)
         self.assertIn("send_data.send_data_addr = 0U;", send_body)
         self.assertIn("send_data.send_data_len = 0U;", send_body)
         self.assertIn('AT_RSP("SEND OK', send_body)
@@ -166,6 +166,24 @@ class AtTxAtomicSourceTest(unittest.TestCase):
         self.assertIn("sys_mutex_put(&cip_tx_queue_lock);", enqueue_body)
         self.assertIn("sys_mutex_get(&cip_tx_queue_lock);", drain_body)
         self.assertIn("sys_mutex_put(&cip_tx_queue_lock);", drain_body)
+        self.assertIn("CIP_TX_STALL_TIMEOUT_MS", source)
+        self.assertIn("TXQ_STALL", drain_body)
+        self.assertIn("cip_info_cli_free_reason(index, \"TX_ERROR\")", drain_body)
+
+    def test_cipsend_reserves_queue_before_prompt(self) -> None:
+        source = read(ATCMD_TCPIP_C)
+        send_body = function_body(source, "static int at_tcp_send(")
+        reserve_body = function_body(source, "static bool cip_tx_reserve(")
+        commit_body = function_body(source, "static bool cip_tx_commit(")
+
+        self.assertIn("cip_tx_reserve(idx, tx_len)", send_body)
+        self.assertIn("cip_tx_commit(idx, (uint8_t *)tx_buf, tx_len)", send_body)
+        self.assertIn("SEND BUSY", send_body)
+        self.assertLess(send_body.index("cip_tx_reserve(idx, tx_len)"),
+                        send_body.index("at_hw_dma_receive_with_prompt"))
+        self.assertIn("cip_tx_reserved_index", reserve_body)
+        self.assertIn("cip_tx_reserved_bytes", commit_body)
+        self.assertIn("cip_tx_reservation_cancel", source)
 
     def test_tcp_send_and_recv_are_serialized_per_socket(self) -> None:
         source = read(ATCMD_TCPIP_C)
