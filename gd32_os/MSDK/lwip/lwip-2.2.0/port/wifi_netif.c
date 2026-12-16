@@ -148,9 +148,43 @@ static int net_buf_need_realloc(struct pbuf *pbuf)
     \param[out] none
     \retval     ERR_OK upon successful pushing of the buffer, ERR_BUF otherwise
 */
+#ifdef VW553_AT_GATEWAY
+/* All lwIP frames, including ARP and TCP ACKs. No logging in the MAC callback. */
+static unsigned tx_calls, tx_queued, tx_rejected, tx_acked, tx_unacked;
+
+static void gateway_tx_confirm(uint32_t id, bool acknowledged, void *arg)
+{
+    (void)id;
+    (void)arg;
+    __atomic_fetch_add(acknowledged ? &tx_acked : &tx_unacked, 1U, __ATOMIC_RELAXED);
+}
+
+static int gateway_tx_submit(struct netif *iface, struct pbuf *buf)
+{
+    int rc = macif_tx_start(iface, buf, gateway_tx_confirm, NULL);
+    __atomic_fetch_add(rc ? &tx_rejected : &tx_queued, 1U, __ATOMIC_RELAXED);
+    return rc;
+}
+
+void gateway_tx_report(void)
+{
+    app_print("TXQ_MAC calls=%u queued=%u rejected=%u acked=%u unacked=%u\r\n",
+              __atomic_load_n(&tx_calls, __ATOMIC_RELAXED),
+              __atomic_load_n(&tx_queued, __ATOMIC_RELAXED),
+              __atomic_load_n(&tx_rejected, __ATOMIC_RELAXED),
+              __atomic_load_n(&tx_acked, __ATOMIC_RELAXED),
+              __atomic_load_n(&tx_unacked, __ATOMIC_RELAXED));
+}
+#else
+#define gateway_tx_submit(iface, buf) macif_tx_start(iface, buf, NULL, NULL)
+#endif
+
 static err_t net_if_output(struct netif *net_if, struct pbuf *p_buf)
 {
     err_t status = ERR_BUF;
+#ifdef VW553_AT_GATEWAY
+    __atomic_fetch_add(&tx_calls, 1U, __ATOMIC_RELAXED);
+#endif
 
 #if defined(NET_UDP_PBUF_REALLOC) && (NET_UDP_PBUF_REALLOC == 1)
     struct pbuf *pbuf_head_new, *pbuf_new, *p;
@@ -184,7 +218,7 @@ static err_t net_if_output(struct netif *net_if, struct pbuf *p_buf)
             return (status);
         }
 
-        if (macif_tx_start(net_if, pbuf_head_new, NULL, NULL) != 0)
+        if (gateway_tx_submit(net_if, pbuf_head_new) != 0)
         {
             pbuf_free(pbuf_head_new);
             return (status);
@@ -199,7 +233,7 @@ static err_t net_if_output(struct netif *net_if, struct pbuf *p_buf)
         pbuf_ref(p_buf);
 
         // Push the buffer and verify the status
-        if (netif_is_up(net_if) && macif_tx_start(net_if, p_buf, NULL, NULL) == 0)
+        if (netif_is_up(net_if) && gateway_tx_submit(net_if, p_buf) == 0)
         {
             status = ERR_OK;
         }

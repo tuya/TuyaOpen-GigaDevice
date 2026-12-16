@@ -71,6 +71,10 @@
 #include "lwip/opt.h"
 
 #include "lwip/pbuf.h"
+#ifdef VW553_AT_GATEWAY
+/* PBUF_RAM uses the heap, not the MEMP_PBUF descriptor pool. */
+volatile u32_t gateway_pbuf_ram_failures;
+#endif
 #include "lwip/stats.h"
 #include "lwip/def.h"
 #include "lwip/mem.h"
@@ -283,6 +287,9 @@ pbuf_alloc(pbuf_layer layer, u16_t length, pbuf_type type)
       /* If pbuf is to be allocated in RAM, allocate memory for it. */
       p = (struct pbuf *)mem_malloc(alloc_len);
       if (p == NULL) {
+#ifdef VW553_AT_GATEWAY
+        SYS_ARCH_INC(gateway_pbuf_ram_failures, 1);
+#endif
         return NULL;
       }
       pbuf_init_alloced_pbuf(p, LWIP_MEM_ALIGN((void *)((u8_t *)p + SIZEOF_STRUCT_PBUF + offset)),

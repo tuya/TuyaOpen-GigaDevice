@@ -39,6 +39,26 @@ MSDK/vw553_at_gateway/
 `atcmd_ble.c` 不单独编译。`ble_compile_force.h` 只用于让厂商 BLE 编译单元
 使用本工程的 Tuya UUID 和 UART 配置，不是 overlay/staging 构建层。
 
+## TCP 发送停滞保护
+
+每个 TCP 连接独立记录 lwIP 接收的字节数和累计 ACK。队列首次有数据或
+非阻塞发送成功时启动新的计时周期。阻塞时约每秒采样一次，ACK 前进可刷新
+5 秒空闲计时。存在未确认数据、非零对端窗口且正在重传时，按剩余 RTO
+加两个慢时钟周期留出恢复时间。同一次重传只计算一次，连续 8 秒没有写入
+则停止等待并上报 TX_ERROR。没有 TCP 状态可用时按空闲时限处理。
+
+`TXQ_MEM` 的 written 是连接累计写入字节数，grace_until_ms 是相对上次写入
+的重传宽限截止偏移。used 是 lwIP 堆已用字节和总容量，other_q 是其他活跃
+TCP 连接的发送队列长度之和。其余字段是全局累计失败次数，需对比相邻采样。
+pbuf_ram 由 lwIP 堆分配，同一次失败可能同时增加 heap，不能相加。
+pbuf_pool 对应 MEMP_PBUF 描述符，tcp_seg 对应 MEMP_TCP_SEG。
+
+网关的单连接发送预算为 5 MSS、最多 10 个 pbuf，减少短写按整段预分配时
+对共享堆的占用。多连接仍共享同一个堆，不保证每条连接都有独立保留空间。
+SPI 模式下，遇到 TX_ERROR，或主机主动关闭且 AT 队列仍积压、已至少
+1 秒没有写入时，使用零 linger 释放该连接未发送及未确认的数据，可能向
+对端发送 RST。正常排空的连接继续使用原关闭流程。
+
 ## 构建
 
 在 `platform/GD32/gd32_os` 目录执行：

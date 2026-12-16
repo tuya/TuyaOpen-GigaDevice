@@ -155,10 +155,16 @@ extern "C" {
 #define TCP_OOSEQ_MAX_PBUFS           (MACIF_RX_BUF_CNT - 1)
 #define LWIP_TCP_SACK_OUT             1
 
+#ifdef VW553_AT_GATEWAY
+/* Each single-pbuf segment reserves an MSS plus headroom even for short
+ * writes. Limit one stream to ten pbufs out of the 13-buffer heap budget. */
+#define TCP_SND_BUF                   (5 * TCP_MSS)
+#else
 #define TCP_SND_BUF                   (MAC_TXQ_DEPTH * TCP_MSS)  // (4 * MAC_TXQ_DEPTH * TCP_MSS)
+#endif
 #define TCP_SND_QUEUELEN              ((2 * TCP_SND_BUF) / TCP_MSS)  // ((4 * TCP_SND_BUF) / TCP_MSS)
 
-#define MEMP_NUM_TCP_SEG              TCP_SND_QUEUELEN  // ((4 * TCP_SND_BUF) / TCP_MSS)
+#define MEMP_NUM_TCP_SEG              (2 * MAC_TXQ_DEPTH)
 #define MEMP_NUM_PBUF                 (MAC_TXQ_DEPTH * CFG_TCPTX  + 1)  // (TCP_SND_BUF / TCP_MSS + 8)
 #define MEM_MIN_TCP                   (MEMP_NUM_PBUF * (PBUF_LINK_ENCAPSULATION_HLEN + 1600))  // (2300 + MEMP_NUM_PBUF * (100 + PBUF_LINK_ENCAPSULATION_HLEN))
 
@@ -195,7 +201,13 @@ extern "C" {
 
 #define LWIP_GRATUITOUS_ARP           1
 
+#ifdef VW553_AT_GATEWAY
+#define LWIP_STATS                    1
+#define MEM_STATS                     1
+#define MEMP_STATS                    1
+#else
 #define LWIP_STATS                    0
+#endif
 #define LWIP_STATS_DISPLAY            0
 
 #define LWIP_NETIF_HOSTNAME           1

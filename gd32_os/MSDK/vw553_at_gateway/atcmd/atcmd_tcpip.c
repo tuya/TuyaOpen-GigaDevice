@@ -35,6 +35,12 @@ OF SUCH DAMAGE.
 #include "slist.h"
 #include "../gateway_tcp_options.h"
 #include "../gateway_tx_queue.h"
+#include "../gateway_tx_watch.h"
+#if LWIP_TCPIP_CORE_LOCKING
+#include "lwip/stats.h"
+#include "lwip/priv/tcp_priv.h"
+#include "lwip/tcpip.h"
+#endif
 
 static cip_info_t cip_info;
 static int cip_task_started = 0;
@@ -81,13 +87,12 @@ static cip_passth_info_t cip_passth_info;
  * advance under backpressure instead of stalling on a 4 KiB frame head. */
 #define CIP_TX_SEND_QUANTUM           1024U
 #define CIP_TX_PENDING_SELECT_US      20000U
-/* A slow link may still make progress, but ten seconds with no TX byte
- * movement is a dead egress path for this adapter. */
-#define CIP_TX_STALL_TIMEOUT_MS       10000U
+/* Soft idle limit. TCP recovery can extend it up to GATEWAY_TX_HARD_MS. */
+#define CIP_TX_STALL_TIMEOUT_MS       GATEWAY_TX_IDLE_MS
 
 static uint32_t cip_tx_queued_bytes;
 static os_mutex_t cip_tx_queue_lock;
-static uint32_t cip_tx_progress_ms[MAX_CLIENT_NUM];
+static gateway_tx_watch_t cip_tx_watch[MAX_CLIENT_NUM];
 static uint32_t cip_tx_busy_log_ms[MAX_CLIENT_NUM];
 static uint32_t cip_tx_block_log_ms[MAX_CLIENT_NUM];
 static uint32_t cip_tx_reserved_bytes;
@@ -188,7 +193,7 @@ static bool cip_tx_commit(int index, uint8_t *data, uint32_t len)
     bool queued = gateway_tx_queue_push(&cip_info.cli[index].tx_queue, data, len, &cip_tx_limits,
                                         &cip_tx_queued_bytes, &cip_tx_allocator);
     if (queued && was_empty) {
-        cip_tx_progress_ms[index] = sys_current_time_get();
+        gateway_tx_written(&cip_tx_watch[index], sys_current_time_get(), 0U);
     }
     sys_mutex_put(&cip_tx_queue_lock);
     return queued;
@@ -222,7 +227,7 @@ static bool cip_tx_enqueue(int index, uint8_t *data, uint32_t len)
     bool queued = gateway_tx_queue_push(&cip_info.cli[index].tx_queue, data, len, &limits,
                                         &cip_tx_queued_bytes, &cip_tx_allocator);
     if (queued && was_empty) {
-        cip_tx_progress_ms[index] = sys_current_time_get();
+        gateway_tx_written(&cip_tx_watch[index], sys_current_time_get(), 0U);
     }
     uint32_t queued_frames = cip_info.cli[index].tx_queue.queued_frames;
     uint32_t queued_bytes = cip_info.cli[index].tx_queue.queued_bytes;
@@ -296,7 +301,7 @@ void cip_info_init(void)
     sys_memset(&cip_info, 0, sizeof(cip_info));
     cip_tx_queued_bytes = 0U;
     sys_mutex_init(&cip_tx_queue_lock);
-    sys_memset(cip_tx_progress_ms, 0, sizeof(cip_tx_progress_ms));
+    sys_memset(cip_tx_watch, 0, sizeof(cip_tx_watch));
     sys_memset(cip_tx_busy_log_ms, 0, sizeof(cip_tx_busy_log_ms));
     sys_memset(cip_tx_block_log_ms, 0, sizeof(cip_tx_block_log_ms));
     cip_tx_reserved_bytes = 0U;
@@ -390,7 +395,8 @@ static int cip_info_cli_store(int con_id, int fd, char *type, uint8_t role,
     cip_info.cli[idx].local_port = local_port;
     cip_info.cli[idx].listener_fd = listener_fd;
     gateway_tx_queue_init(&cip_info.cli[idx].tx_queue);
-    cip_tx_progress_ms[idx] = sys_current_time_get();
+    sys_memset(&cip_tx_watch[idx], 0, sizeof(cip_tx_watch[idx]));
+    gateway_tx_written(&cip_tx_watch[idx], sys_current_time_get(), 0U);
     cip_tx_block_log_ms[idx] = 0U;
 #if defined(CONFIG_ATCMD_SPI) || defined(VW553_GATEWAY_SPI)
     cip_info.cli[idx].rx_ready_notified = 0;
@@ -460,6 +466,19 @@ static void cip_info_cli_free_reason(int index, const char *reason)
         return;
     }
     if (cip_info.cli[index].fd >= 0) {
+#if LWIP_SO_LINGER && defined(VW553_GATEWAY_SPI)
+        /* A failed stream, or a cancelled partial AT frame, cannot be
+         * completed. Do not strand its pbufs in FIN_WAIT during retries.
+         * Preserve graceful close when all AT data reached lwIP. */
+        if (cip_info.cli[index].type == CIP_TYPE_TCP &&
+            (!strcmp(reason, "TX_ERROR") ||
+             (!strcmp(reason, "LOCAL_STOP") && cip_tx_client_has_pending(index) &&
+              (uint32_t)(sys_current_time_get() - cip_tx_watch[index].last_write) >= 1000U))) {
+            struct linger abortive = {1, 0};
+            int rc = setsockopt(cip_info.cli[index].fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive));
+            app_print("TXQ_ABORT idx=%d rc=%d\r\n", index, rc);
+        }
+#endif
         AT_RSP_START(128);
         AT_RSP("+TY553XCLOSE:%d,%d,%u,%s\r\n", index, cip_info.cli[index].fd,
                (unsigned)cip_info.cli[index].generation, reason);
@@ -659,7 +678,7 @@ static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, 
     sys_mutex_put(&cip_info.cli[index].socket_lock);
 
     if (result > 0) {
-        cip_tx_progress_ms[index] = sys_current_time_get();
+        gateway_tx_written(&cip_tx_watch[index], sys_current_time_get(), (uint32_t)result);
         *sent = (uint32_t)result;
         return GATEWAY_TX_SEND_SENT;
     }
@@ -672,6 +691,60 @@ static gateway_tx_send_result_t cip_tx_send(void *context, const uint8_t *data, 
         return GATEWAY_TX_SEND_WOULD_BLOCK;
     }
     return GATEWAY_TX_SEND_ERROR;
+}
+
+static void cip_tx_trace_tcp(int fd, gateway_tx_watch_t *watch, uint32_t now)
+{
+#if LWIP_TCPIP_CORE_LOCKING
+    struct sockaddr_in local, peer;
+    socklen_t size = sizeof(local);
+    if (getsockname(fd, (struct sockaddr *)&local, &size) != 0 ||
+        getpeername(fd, (struct sockaddr *)&peer, &size) != 0) {
+        return;
+    }
+    /* Copy under the core lock. UART output must never hold up ACK processing. */
+    LOCK_TCPIP_CORE();
+    for (const struct tcp_pcb *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+        if (pcb->local_port != ntohs(local.sin_port) || pcb->remote_port != ntohs(peer.sin_port) ||
+            !IP_IS_V4(&pcb->remote_ip) || ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)) != peer.sin_addr.s_addr) {
+            continue;
+        }
+        unsigned avail = tcp_sndbuf(pcb), qlen = pcb->snd_queuelen, ack = pcb->lastack;
+        unsigned flight = pcb->snd_nxt - pcb->lastack, wnd = pcb->snd_wnd, cwnd = pcb->cwnd;
+        unsigned retries = pcb->nrtx, rto = pcb->rto, unsent = pcb->unsent != NULL;
+        unsigned refs = pcb->unacked ? pcb->unacked->p->ref : 0U;
+        /* One extra slow tick for timer quantization and one for the ACK. */
+        uint32_t grace = 0U;
+        if (flight && wnd && pcb->rtime >= 0 && pcb->rto > pcb->rtime) {
+            grace = (uint32_t)(pcb->rto - pcb->rtime + 2) * TCP_SLOW_INTERVAL;
+        }
+        gateway_tx_sample(watch, now, ack, retries, grace);
+#if MEM_STATS && MEMP_STATS && defined(VW553_AT_GATEWAY)
+        extern volatile u32_t gateway_pbuf_ram_failures;
+        unsigned ram = gateway_pbuf_ram_failures, heap = lwip_stats.mem.err;
+        unsigned seg = lwip_stats.memp[MEMP_TCP_SEG]->err, pool = lwip_stats.memp[MEMP_PBUF]->err;
+        unsigned used = lwip_stats.mem.used, capacity = lwip_stats.mem.avail, other_q = 0U;
+        for (const struct tcp_pcb *other = tcp_active_pcbs; other; other = other->next) {
+            if (other != pcb) other_q += other->snd_queuelen;
+        }
+#endif
+        UNLOCK_TCPIP_CORE();
+#if MEM_STATS && MEMP_STATS && defined(VW553_AT_GATEWAY)
+        extern void gateway_tx_report(void);
+        gateway_tx_report();
+        app_print("TXQ_MEM pbuf_ram=%u heap=%u used=%u/%u other_q=%u tcp_seg=%u pbuf_pool=%u written=%u grace_until_ms=%u\r\n",
+                  ram, heap, used, capacity, other_q, seg, pool, (unsigned)watch->written, (unsigned)watch->retry_until);
+#endif
+        app_print("TXQ_TCP fd=%d avail=%u q=%u ack=%u flight=%u wnd=%u cwnd=%u nrtx=%u rto_ticks=%u unsent=%u refs=%u\r\n",
+                  fd, avail, qlen, ack, flight, wnd, cwnd, retries, rto, unsent, refs);
+        return;
+    }
+    UNLOCK_TCPIP_CORE();
+#else
+    (void)fd;
+    (void)watch;
+    (void)now;
+#endif
 }
 
 /* Drain one client's queued TCP payload without blocking the Cip Rcv task.
@@ -699,26 +772,40 @@ static bool cip_tx_drain_client(int index, bool write_ready)
     gateway_tx_queue_frame_t *head = cip_info.cli[index].tx_queue.head;
     uint32_t head_sent = head ? head->sent : 0U;
     uint32_t head_length = head ? head->length : 0U;
+    gateway_tx_watch_t watch = cip_tx_watch[index];
+    uint32_t generation = cip_info.cli[index].generation;
     sys_mutex_put(&cip_tx_queue_lock);
     if (result == GATEWAY_TX_DRAIN_PENDING) {
         uint32_t now = sys_current_time_get();
-        uint32_t stalled_ms = (uint32_t)(now - cip_tx_progress_ms[index]);
-        if (queued_frames != 0U && stalled_ms >= CIP_TX_STALL_TIMEOUT_MS) {
-            app_print("TXQ_STALL idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%lums\r\n",
+        uint32_t stalled_ms = now - watch.last_write;
+        bool report = (uint32_t)(now - cip_tx_block_log_ms[index]) >= 1000U;
+        if (report || gateway_tx_expired(&watch, now, CIP_TX_STALL_TIMEOUT_MS)) {
+            cip_tx_trace_tcp(context.fd, &watch, now);
+            sys_mutex_get(&cip_tx_queue_lock);
+            if (cip_info.cli[index].generation != generation || cip_info.cli[index].fd != context.fd ||
+                cip_tx_watch[index].last_write != watch.last_write) {
+                sys_mutex_put(&cip_tx_queue_lock);
+                return false;
+            }
+            cip_tx_watch[index] = watch;
+            sys_mutex_put(&cip_tx_queue_lock);
+        }
+        if (queued_frames != 0U && gateway_tx_expired(&watch, now, CIP_TX_STALL_TIMEOUT_MS)) {
+            app_print("TXQ_STALL idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%ums\r\n",
                       index, context.error, context.lock_busy, context.write_ready,
                       queued_frames, queued_bytes, head_sent, head_length, global_bytes,
-                      (unsigned long)stalled_ms);
+                      (unsigned)stalled_ms);
             int fd = cip_info.cli[index].fd;
             cip_info_cli_free_reason(index, "TX_ERROR");
             close(fd);
             return false;
         }
-        if ((uint32_t)(now - cip_tx_block_log_ms[index]) >= 1000U) {
+        if (report) {
             cip_tx_block_log_ms[index] = now;
-            app_print("TXQ_BLOCK idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%lums\r\n",
+            app_print("TXQ_BLOCK idx=%d errno=%d lock=%u write=%u frames=%u bytes=%u head=%u/%u global=%u stalled=%ums\r\n",
                       index, context.error, context.lock_busy, context.write_ready,
                       queued_frames, queued_bytes, head_sent, head_length, global_bytes,
-                      (unsigned long)stalled_ms);
+                      (unsigned)stalled_ms);
         }
     }
     if (result != GATEWAY_TX_DRAIN_ERROR) {
