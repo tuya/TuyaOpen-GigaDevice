@@ -32,6 +32,53 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSI
 OF SUCH DAMAGE.
 */
 
+/* The SDK has no listen-interval getter. Report the last acknowledged
+ * gateway policy, not instantaneous radio activity. AT dispatch is serial. */
+static void at_tuya_ps(int argc, char **argv)
+{
+    static unsigned interval;
+    unsigned next;
+    AT_RSP_START(128);
+
+    if (argc == 1 && !strcmp(argv[0], "AT+TY553XPS?")) {
+        AT_RSP("+TY553XPS:%u,%u\r\n", interval ? 2U : 0U, interval);
+        AT_RSP_OK();
+        return;
+    }
+    if (argc != 3 || strcmp(argv[0], "AT+TY553XPS"))
+        goto error;
+
+    if (!strcmp(argv[1], "0") && !strcmp(argv[2], "0")) {
+        next = 0;
+    } else if (!strcmp(argv[1], "2")) {
+        if (!strcmp(argv[2], "10"))
+            next = 10;
+        else if (argv[2][0] >= '1' && argv[2][0] <= '9' && !argv[2][1])
+            next = argv[2][0] - '0';
+        else
+            goto error;
+    } else {
+        goto error;
+    }
+
+    /* Reapply even the same policy after STA reinitialization. If either
+     * operation fails, prefer awake operation to a partially applied sleep. */
+    if (wifi_netlink_ps_mode_set(WIFI_VIF_INDEX_DEFAULT,
+                                 next ? WIFI_STA_PS_MODE_BASED_ON_TD : WIFI_STA_PS_MODE_OFF) ||
+        wifi_netlink_listen_interval_set((uint8_t)next)) {
+        if (!wifi_netlink_ps_mode_set(WIFI_VIF_INDEX_DEFAULT, WIFI_STA_PS_MODE_OFF) &&
+            !wifi_netlink_listen_interval_set(0))
+            interval = 0;
+        goto error;
+    }
+    interval = next;
+    AT_RSP_OK();
+    return;
+
+error:
+    AT_RSP_ERR();
+}
+
 /*!
     \brief      the AT command connect the AP
     \param[in]  argc: number of parameters
@@ -39,17 +86,6 @@ OF SUCH DAMAGE.
     \param[out] none
     \retval     none
 */
-static void at_tuya_ps(int argc, char **argv)
-{
-    AT_RSP_START(128);
-    /* Support the host's force-awake policy; reject unsupported DTIM changes. */
-    if (argc != 3 || strcmp(argv[1], "0") || strcmp(argv[2], "0") ||
-        wifi_netlink_ps_mode_set(WIFI_VIF_INDEX_DEFAULT, 0)) {
-        AT_RSP_ERR(); return;
-    }
-    AT_RSP_OK();
-}
-
 void at_cw_ap_cur_join(int argc, char **argv)
 {
     struct wifi_vif_tag *wvif = (struct wifi_vif_tag *)vif_idx_to_wvif(WIFI_VIF_INDEX_DEFAULT);

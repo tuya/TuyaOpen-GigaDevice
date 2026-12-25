@@ -60,6 +60,24 @@
     "elf_sha256": "6b0fdb4674b916a61fb4cfde89fb8953350b1bd660f1bf615043b9164d541de7",
     "bin_sha256": "4e8d5d7f34186162c6d46924c692fb6e17e09e4cac45d576f3d2844dfeffb2b3"
   },
+  "desk_buddy_spi_power_build": {
+    "base_commit": "e579f9e74284684a07e4a51054c70e9315dc1686",
+    "source_changes": ["gd32_os/MSDK/vw553_at_gateway/atcmd/atcmd_wifi.c"],
+    "test": "gd32_os/MSDK/vw553_at_gateway/tests/test_wifi_power.py",
+    "validation": "Host command tests and SPI cross-build only. No board or power measurements.",
+    "build_env": {
+      "VW553_GATEWAY_TRANSPORT": "SPI",
+      "VW553_GATEWAY_SPI_CS_ONLY": "ON",
+      "VW553_GATEWAY_SPI_DESK_BUDDY_PINS": "ON",
+      "VW553_GATEWAY_DIAGNOSTICS": "ON",
+      "VW553_GATEWAY_LOG_UART": "UART2"
+    },
+    "output": "gd32_os/scripts/images/image-all.bin",
+    "size": 1053588,
+    "sha256": "d0a9c92978266f2e6f78db32e17db17310db546fbb0a2cf1f6ff6602138e04cd",
+    "elf_sha256": "002e739db72d884ca56264bbd35d15c9bd7148704d69bd2bff755c1f1e0039d9",
+    "bin_sha256": "65645c7c3f6f256bc47457d0a174dbf0122711716a46d97ec6d3a789ad532375"
+  },
   "ble_profile": {
     "h779_server_service_uuid": "0xFD50",
     "h779_server_characteristics": "D0 07 9B 5F 80 00 01 80 01 10 00 00 01/02/03",

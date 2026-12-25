@@ -98,6 +98,36 @@ scripts/images/image-all.bin
 当前构建记录在 `docs/manifest.json`。镜像包含构建时间，因此每次重新构建后
 必须更新大小和 SHA256。
 
+## Desk Buddy SPI 固件与 Wi-Fi 省电
+
+在 TuyaOpen 根目录执行以下命令。Linux 主机需要 Bash、CMake、Make、Python 3 和 C 编译器。平台准备脚本安装 Nuclei 2022.04 工具链。网关沿用 SDK 随附的 Wi-Fi、WPA 和 BLE 预编译库。构建无需参考工程的 LP 镜像。
+
+```bash
+source ./export.sh
+python3 platform/GD32/platform_prepare.py
+cd platform/GD32/gd32_os
+python3 MSDK/vw553_at_gateway/tests/test_wifi_power.py
+VW553_GATEWAY_TRANSPORT=SPI \
+VW553_GATEWAY_SPI_CS_ONLY=ON \
+VW553_GATEWAY_SPI_DESK_BUDDY_PINS=ON \
+VW553_GATEWAY_DIAGNOSTICS=ON \
+VW553_GATEWAY_LOG_UART=UART2 \
+./cmake_build.sh vw553_at_gateway -j8
+sha256sum scripts/images/image-all.bin
+```
+
+完整镜像为 `scripts/images/image-all.bin`。构建时会覆盖本地输出。上述 SPI 引脚与日志选项针对 Desk Buddy，省电命令由 SPI 和 UART 网关共用。
+
+| 命令 | 语义 |
+| --- | --- |
+| `AT+TY553XPS=0,0` | 关闭 STA 省电并将监听间隔复位为 0。进入 STA 后主控应主动发送。 |
+| `AT+TY553XPS=2,N` | 按流量动态省电，N 为 1 到 10 的十进制整数，单位为信标周期。不会修改路由器的 DTIM。 |
+| `AT+TY553XPS?` | 返回 `+TY553XPS:模式,间隔` 和 `OK`。查询值表示网关最后确认的策略，初值为 0,0。无法通过该命令测量射频实际休眠时间。 |
+
+[命令处理](../atcmd/atcmd_wifi.c)使用 SDK 的 `wifi_netlink_ps_mode_set` 和 `wifi_netlink_listen_interval_set`。两步都成功才回复 `OK`。参数错误不修改策略。调用失败时尝试恢复 0,0 并回复 `ERROR`，恢复也失败时查询保留上次确认值，主控应重新下发。STA 重建后应重新设置策略。
+
+上板后依次验证 0,0 → 2,1 → 2,3 → 0,0，每步核对查询回包、MQTT 连接与下行延迟。功耗需在相同屏幕亮度、网络负载和供电条件下独立测量。
+
 ## 配置
 
 | 功能 | 配置 |
